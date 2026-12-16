@@ -41,7 +41,11 @@ export async function generatePatches(
         const idx = v.location.node_index ?? 0;
         const node = artifact.nodes[idx];
         const states = Array.isArray(node?.state) ? node.state.map(String) : [];
-        const mutexTokens = states.filter(s => v.message.includes(s));
+        // 优先读谓词填的结构化 tokens;旧违规(无 tokens)回退到 message 子串匹配
+        const isMutexToken = v.tokens
+          ? (s: string) => v.tokens!.includes(s)
+          : (s: string) => v.message.includes(s);
+        const mutexTokens = states.filter(isMutexToken);
         const toRemove = mutexTokens[1] ?? mutexTokens[0];
         const newStates = states.filter(s => s !== toRemove);
         patches.push({
@@ -61,8 +65,8 @@ export async function generatePatches(
         const idx = v.location.node_index_end ?? 1;
         const node = artifact.nodes[idx];
         const states = Array.isArray(node?.state) ? node.state.map(String) : [];
-        const match = v.message.match(/"([^"]+)"/);
-        const dupToken = match?.[1] ?? states[0];
+        // 优先读结构化 tokens;旧违规回退到从 message 解析引号内 token
+        const dupToken = v.tokens?.[0] ?? v.message.match(/"([^"]+)"/)?.[1] ?? states[0];
         const newStates = states.filter(s => s !== dupToken);
         patches.push({
           type: 'update_field',

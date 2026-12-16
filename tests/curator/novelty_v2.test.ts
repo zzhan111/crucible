@@ -51,15 +51,17 @@ describe('P3.5 §2.3 novelty v2', () => {
       expect(p.length).toBeGreaterThanOrEqual(1);
       const tokens = p.flatMap(x => x.tokens);
       expect(tokens).toContain('mystery_field');
+      expect(p.every(x => x.dim === 'schema')).toBe(true);
     });
 
-    it('内置字段(time_block/action/route)不算 novelty', () => {
+    it('引擎不内置业务域字段:默认不豁免 time_block/action/route,调用方传 builtinFields 才豁免', () => {
       const art: Artifact = {
         family: 'sequence',
         nodes: [{ time_block: '08:00', action: 'x', route: 'a->b' }],
       };
-      const p = detectSchemaNovelty(art, []);
-      expect(p).toEqual([]);
+      expect(detectSchemaNovelty(art, []).flatMap(x => x.tokens).sort())
+        .toEqual(['action', 'route', 'time_block']);
+      expect(detectSchemaNovelty(art, [], ['time_block', 'action', 'route'])).toEqual([]);
     });
 
     it('无 novel 字段返回空', () => {
@@ -83,6 +85,7 @@ describe('P3.5 §2.3 novelty v2', () => {
       expect(p.length).toBeGreaterThanOrEqual(1);
       const tokens = p.flatMap(x => x.tokens);
       expect(tokens.some(t => t.startsWith('cost='))).toBe(true);
+      expect(p.every(x => x.dim === 'distribution')).toBe(true);
     });
 
     it('正常范围内的数值不报', () => {

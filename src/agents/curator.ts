@@ -1,7 +1,8 @@
 import type { Artifact } from '../predicates/types.js';
 
 export interface ExpansionProposal {
-  dim: 'state' | 'node_type';
+  /** 与持久化 proposals.dim 一致;schema / distribution 由 curator/novelty_v2 产出 */
+  dim: 'state' | 'node_type' | 'schema' | 'distribution';
   tokens: string[];
   rationale: string;
   proposed_constraint?: string;

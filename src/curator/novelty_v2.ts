@@ -71,25 +71,25 @@ export function computeGoldenStats(
  * 检测 artifact 节点中出现的、Contract 已知字段集之外的字段名。
  * @param artifact 待检工件
  * @param knownFields Contract 已定义的字段名集合
+ * @param builtinFields 额外豁免的字段名(业务域内置字段,不算 novelty),默认空
  * @returns ExpansionProposal[] (dim='schema')
  */
 export function detectSchemaNovelty(
   artifact: Artifact,
-  knownFields: string[]
+  knownFields: string[],
+  builtinFields: readonly string[] = []
 ): ExpansionProposal[] {
-  const known = new Set(knownFields);
-  // 内置字段(每个节点都该有,不算 novelty)
-  const builtin = new Set(['time_block', 'action', 'route']);
+  const known = new Set([...knownFields, ...builtinFields]);
   const novel = new Set<string>();
   for (const node of artifact.nodes) {
     for (const key of Object.keys(node)) {
-      if (!known.has(key) && !builtin.has(key)) novel.add(key);
+      if (!known.has(key)) novel.add(key);
     }
   }
   if (novel.size === 0) return [];
   const tokens = [...novel];
   return [{
-    dim: 'state', // 复用 state dim 的扩展语义(见 proposals 表 dim CHECK);schema 作为子类
+    dim: 'schema',
     tokens,
     rationale: `artifact contains field(s) not in Contract's schema: ${tokens.join(', ')}. Consider adding field definitions or marking as optional.`,
     proposed_constraint: ` Consider adding field def for: ${tokens.join(', ')}`,
@@ -129,7 +129,7 @@ export function detectDistributionOutlier(
 
   for (const [field, vals] of Object.entries(outliers)) {
     proposals.push({
-      dim: 'state', // distribution 作为 state dim 的子类(proposals.dim CHECK 限定)
+      dim: 'distribution',
       tokens: vals.map(v => `${field}=${v}`),
       rationale: `field "${field}" has values [${vals.join(', ')}] that are statistical outliers (|z| > ${threshold}) relative to golden set (mean=${stats[field].mean.toFixed(2)}, std=${stats[field].std.toFixed(2)}). Investigate data quality or extend Contract tolerances.`,
     });
@@ -159,6 +159,8 @@ export interface NoveltyV2Options {
   knownNodeTypes?: string[];
   /** Contract 已知字段名(给 schema-diff 检测) */
   knownFields?: string[];
+  /** schema-diff 额外豁免的业务域内置字段名,默认空 */
+  builtinFields?: string[];
   /** 黄金集字段统计(给 distribution 检测);不传则跳过 distribution */
   goldenStats?: Record<string, FieldStats>;
   /** z-score 阈值 */
@@ -227,7 +229,7 @@ export async function detectNoveltyV2(
 
   // 3. schema-diff
   if (opts.knownFields) {
-    const schemaProposals = detectSchemaNovelty(artifact, opts.knownFields);
+    const schemaProposals = detectSchemaNovelty(artifact, opts.knownFields, opts.builtinFields);
     if (schemaProposals.length > 0) {
       detectors.schema = true;
       proposals.push(...schemaProposals);

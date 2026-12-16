@@ -25,6 +25,7 @@ export const noDuplicateState: Predicate = (artifact: Artifact): Violation[] => 
           message: `state "${s}" persists across consecutive nodes ${i} and ${i + 1} without a clearing transition`,
           location: { node_index: i, node_index_end: i + 1, field: 'state' },
           fix_hint: 'insert a switch or buffer node between them, or remove the duplicate state',
+          tokens: [s],
         });
       }
     }

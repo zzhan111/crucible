@@ -34,10 +34,14 @@ export interface Violation {
     field?: string;
   };
   fix_hint?: string;
+  /**
+   * 结构化的违规 token(如互斥的两个 state、重复的 state),供 Critic 等消费方直接读取,
+   * 不必从 message 文案里解析。旧谓词可不填,消费方需回退到 message。
+   */
+  tokens?: string[];
 }
 
 /** 确定性谓词:纯函数,artifact → violations */
 export type Predicate = (artifact: Artifact) => Violation[];
 
-// 注:P0 不定义 PredicateFactory——compiler 用 switch(c.id) 硬编码映射,不需要工厂。
-// P1 升级 code_predicate.impl 动态加载时再定义 factory 接口(eng-review C2)。
+// 谓词工厂与注册表见 src/contract/compiler.ts(PredicateFactory / registerPredicate)。

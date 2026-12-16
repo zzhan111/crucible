@@ -34,6 +34,7 @@ export function makeStateMutex(mutexTokens: string[]): Predicate {
           message: `node ${idx} holds both mutex states: ${a} and ${b}`,
           location: { node_index: idx, field: 'state' },
           fix_hint: `remove one of ${a}/${b} from this node, or split into two nodes with a clearing transition`,
+          tokens: [a, b],
         });
       }
     });
@@ -57,6 +58,7 @@ export function makeStateMutex(mutexTokens: string[]): Predicate {
           message: `adjacent nodes ${i} and ${i + 1} hold mutex states across nodes: ${a} and ${b}`,
           location: { node_index: i, node_index_end: i + 1, field: 'state' },
           fix_hint: `insert a switch/buffer node between them, or remove one mutex state`,
+          tokens: [a, b],
         });
       }
     }

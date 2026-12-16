@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadContract } from '../../src/contract/validate.js';
-import { compileContract } from '../../src/contract/compiler.js';
+import { compileContract, registerPredicate, registerRubric } from '../../src/contract/compiler.js';
 import type { Contract } from '../../src/contract/schema.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -75,6 +75,28 @@ describe('P4.6.1 compiler warnings(可观测的 forward-compat 跳过)', () => {
     };
     const scorer = compileContract(c);
     expect(scorer.warnings).toEqual([]);
+  });
+
+  it('外部 registerPredicate / registerRubric 扩展新业务域 → 被编译、无告警', () => {
+    registerPredicate('ext_no_empty_name', () => a =>
+      a.nodes.flatMap((n, i) => n.name ? [] : [{
+        constraint_id: 'ext_no_empty_name', severity: 'hard' as const, message: `node ${i} has no name`, location: { node_index: i },
+      }]));
+    registerRubric('ext_dim', () => ({ dim: 'ext_dim', score: 0.5, mode: 'deterministic', rationale: 'ext' }));
+    const c: Contract = {
+      ...baseContract,
+      hard_constraints: [{ id: 'ext_no_empty_name', type: 'declarative' }],
+      rubric: [{ dim: 'ext_dim', weight: 1, mode: 'deterministic' as const }],
+    };
+    const scorer = compileContract(c);
+    expect(scorer.warnings).toEqual([]);
+    expect(scorer.deterministicPredicateCount).toBe(1);
+    expect(scorer.deterministicRubricCount).toBe(1);
+    const report = scorer.score({ family: 'roster', nodes: [{ name: 'x' }, {}] });
+    expect(report.deterministic.violations.map(v => v.location.node_index)).toEqual([1]);
+    expect(report.deterministic.rubric_scores.map(r => r.dim)).toEqual(['ext_dim']);
+    // 1 hard violation × 0.15 penalty × rubric 0.5
+    expect(report.deterministic.deterministic_score).toBeCloseTo(0.425);
   });
 
   it('state_mutex 注册但 mutex 字段缺失 → warning(契约错误,非 forward compat)', () => {

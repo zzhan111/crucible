@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadContract } from '../../src/contract/validate.js';
-import { fanoutJudges } from '../../src/rubric/fanout.js';
+import { fanoutJudges, registerJudge } from '../../src/rubric/fanout.js';
 import type { Artifact } from '../../src/predicates/types.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -26,6 +26,20 @@ describe('fanoutJudges (eng-review T3 直接覆盖)', () => {
     };
     const results = await fanoutJudges(artifact, contract);
     expect(results).toHaveLength(3);
+  });
+
+  it('registerJudge 扩展的新 dim 会被派发,未注册 dim 仍跳过', async () => {
+    registerJudge('ext_judge', async ctx => ({ dim: ctx.dim, score: ctx.weight, mode: 'judge', rationale: 'ext' }));
+    const contract = loadContract(CONTRACT_PATH);
+    const c = {
+      ...contract,
+      rubric: [
+        { dim: 'ext_judge', weight: 0.7, mode: 'judge' as const },
+        { dim: 'unregistered_judge', weight: 0.3, mode: 'judge' as const },
+      ],
+    };
+    const results = await fanoutJudges({ family: 'roster', nodes: [] }, c);
+    expect(results).toEqual([{ dim: 'ext_judge', score: 0.7, mode: 'judge', rationale: 'ext' }]);
   });
 
   it('covers all 3 judge dims: routing, memorability, dining_fit', async () => {

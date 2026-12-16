@@ -1,4 +1,4 @@
-import type { Contract } from './schema.js';
+import type { Contract, HardConstraint } from './schema.js';
 import type { Artifact, Predicate, Violation } from '../predicates/types.js';
 import type { DeterministicRubric } from '../rubric/types.js';
 import type { Scorer, ScoreReport } from '../scorer/types.js';
@@ -38,82 +38,91 @@ export interface CompiledScorer extends Scorer {
 }
 
 /**
+ * 谓词工厂:按契约里的声明式约束构造 Predicate。
+ * 约束字段无效时返回 `{ skip }`,compiler 把 skip 文案记入 warnings 并跳过该约束。
+ */
+export type PredicateFactory = (constraint: HardConstraint) => Predicate | { skip: string };
+
+const predicateRegistry = new Map<string, PredicateFactory>();
+const rubricRegistry = new Map<string, DeterministicRubric>();
+
+/** 注册声明式约束 id → 谓词工厂。同 id 重复注册时后注册者覆盖。 */
+export function registerPredicate(id: string, factory: PredicateFactory): void {
+  predicateRegistry.set(id, factory);
+}
+
+/** 注册 deterministic rubric dim → rubric 函数。同 dim 重复注册时后注册者覆盖。 */
+export function registerRubric(dim: string, rubric: DeterministicRubric): void {
+  rubricRegistry.set(dim, rubric);
+}
+
+// 默认注册:旅行序列族
+registerPredicate('continuity', () => continuity);
+registerPredicate('state_mutex', c =>
+  c.type === 'declarative' && c.mutex && c.mutex.length >= 2
+    ? makeStateMutex(c.mutex)
+    // 注册了 id 但 mutex 字段无效 — 这是契约错误,不是 forward compat
+    : { skip: 'state_mutex constraint declared but mutex field missing or has <2 tokens; skipped' });
+registerPredicate('time_budget', () => timeBudget);
+registerPredicate('no_duplicate_state', () => noDuplicateState);
+// P1 §2.8 跨族探针:情报表族谓词
+registerPredicate('no_empty_source', () => noEmptySource);
+registerPredicate('pricing_format', () => pricingFormat);
+registerPredicate('no_duplicate_competitor', () => noDuplicateCompetitor);
+// P4.6 §1 intel 深化:陈旧定价 / 来源地板 / 单位一致性(stale_pricing 每次编译新建实例)
+registerPredicate('stale_pricing', () => makeStalePricing());
+registerPredicate('source_trust_floor', () => sourceTrustFloor);
+registerPredicate('unit_consistency', () => unitConsistency);
+
+registerRubric('cost_fit', costFit);
+registerRubric('source_trust', sourceTrust);
+// P1 §2.8 跨族探针:情报表族 rubric
+registerRubric('coverage', coverage);
+registerRubric('freshness', freshness);
+// P4.3 财务尽调:综合比率健康度
+registerRubric('ratio_health', ratioHealth);
+// P4.6 §2 intel 深化:差异点密度
+registerRubric('differentiator_density', differentiatorDensity);
+
+/**
  * compileContract: Contract → Scorer。
- * P0 实现:把 Contract 里的 4 条硬约束映射到固定 4 个 predicate 函数,
- * 把 2 条 deterministic rubric 映射到固定 2 个 rubric 函数。
- * judge/proxy+judge rubric 在 P0 不编译(留 Part 2)。
- *
- * 技术债(eng-review A3):P0 用 switch(c.id) 硬编码谓词映射,Contract 不是真的
- * "可执行"——是"硬编码约束的声明式包装"。schema 里已有 code_predicate 类型(带 impl
- * 字段),但 compiler 不处理它。Contract-Author Agent(Part 2)若生成新约束 ID,
- * compiler 直接跳过。P1 升级路径:用 isolated-vm 沙箱支持 code_predicate.impl 动态加载,
- * 让契约真可执行(贴合 PRD §6 混合 DSL)。P0 避免沙箱依赖 + 安全审计。
+ * 声明式约束按 id 查 predicateRegistry,deterministic rubric 按 dim 查 rubricRegistry;
+ * code_predicate 用沙箱动态加载(P2 §2.1)。judge/proxy+judge rubric 由 fanoutJudges 处理。
+ * 新业务域用 registerPredicate / registerRubric 扩展,不需要改本文件。
  *
  * P4.6.1 告警:未注册的 declarative id / deterministic dim 仍跳过(forward compat),
  * 但收集到 warnings + console.warn,让漏装可观测(评估发现的静默失败问题)。
  */
 export function compileContract(contract: Contract): CompiledScorer {
   const warnings: string[] = [];
+  const warn = (w: string) => {
+    warnings.push(w);
+    console.warn(`[compiler] ${w}`);
+  };
   const predicates: Predicate[] = [];
   for (const c of contract.hard_constraints) {
-    // P2 §2.1: code_predicate 用沙箱动态加载(isolated-vm)
     if (c.type === 'code_predicate') {
       predicates.push(makeSandboxedPredicate(c.impl));
       continue;
     }
-    switch (c.id) {
-      case 'continuity': predicates.push(continuity); break;
-      case 'state_mutex':
-        if (c.type === 'declarative' && c.mutex && c.mutex.length >= 2) {
-          predicates.push(makeStateMutex(c.mutex));
-        } else {
-          // 注册了 id 但 mutex 字段无效 — 这是契约错误,不是 forward compat
-          const w = `state_mutex constraint declared but mutex field missing or has <2 tokens; skipped`;
-          warnings.push(w);
-          console.warn(`[compiler] ${w}`);
-        }
-        break;
-      case 'time_budget': predicates.push(timeBudget); break;
-      case 'no_duplicate_state': predicates.push(noDuplicateState); break;
-      // P1 §2.8 跨族探针:情报表族谓词
-      case 'no_empty_source': predicates.push(noEmptySource); break;
-      case 'pricing_format': predicates.push(pricingFormat); break;
-      case 'no_duplicate_competitor': predicates.push(noDuplicateCompetitor); break;
-      // P4.6 §1 intel 深化:陈旧定价 / 来源地板 / 单位一致性
-      case 'stale_pricing': predicates.push(makeStalePricing()); break;
-      case 'source_trust_floor': predicates.push(sourceTrustFloor); break;
-      case 'unit_consistency': predicates.push(unitConsistency); break;
-      default: {
-        // 未知 declarative 约束:forward compat 跳过,但告警(可观测)
-        const w = `unknown declarative constraint id "${c.id}"; skipped (forward compat — register a predicate in compiler.ts to activate)`;
-        warnings.push(w);
-        console.warn(`[compiler] ${w}`);
-        break;
-      }
+    const factory = predicateRegistry.get(c.id);
+    if (!factory) {
+      // 未知 declarative 约束:forward compat 跳过,但告警(可观测)
+      warn(`unknown declarative constraint id "${c.id}"; skipped (forward compat — register a predicate via registerPredicate() to activate)`);
+      continue;
     }
+    const built = factory(c);
+    if (typeof built === 'function') predicates.push(built);
+    else warn(built.skip);
   }
 
   const rubrics: DeterministicRubric[] = [];
   for (const r of contract.rubric) {
     if (r.mode !== 'deterministic') continue;
-    switch (r.dim) {
-      case 'cost_fit': rubrics.push(costFit); break;
-      case 'source_trust': rubrics.push(sourceTrust); break;
-      // P1 §2.8 跨族探针:情报表族 rubric
-      case 'coverage': rubrics.push(coverage); break;
-      case 'freshness': rubrics.push(freshness); break;
-      // P4.3 财务尽调:综合比率健康度
-      case 'ratio_health': rubrics.push(ratioHealth); break;
-      // P4.6 §2 intel 深化:差异点密度
-      case 'differentiator_density': rubrics.push(differentiatorDensity); break;
-      default: {
-        // 未知 deterministic dim:forward compat 跳过,但告警
-        const w = `unknown deterministic rubric dim "${r.dim}"; skipped (forward compat — register a rubric in compiler.ts to activate)`;
-        warnings.push(w);
-        console.warn(`[compiler] ${w}`);
-        break;
-      }
-    }
+    const rubric = rubricRegistry.get(r.dim);
+    if (rubric) rubrics.push(rubric);
+    // 未知 deterministic dim:forward compat 跳过,但告警
+    else warn(`unknown deterministic rubric dim "${r.dim}"; skipped (forward compat — register a rubric via registerRubric() to activate)`);
   }
 
   return {

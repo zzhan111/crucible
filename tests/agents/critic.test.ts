@@ -3,6 +3,7 @@ import { generatePatches } from '../../src/agents/critic.js';
 import type { Artifact, Violation } from '../../src/predicates/types.js';
 import type { ScoreReport } from '../../src/rubric/types.js';
 import { hk3dayBuggy } from '../../src/fixtures/hk-3day-buggy.js';
+import { makeStateMutex } from '../../src/predicates/state_mutex.js';
 
 function makeReport(violations: Violation[]): ScoreReport {
   return {
@@ -62,6 +63,29 @@ describe('Critic generatePatches', () => {
     const report = makeReport(violations);
     const patches = await generatePatches(report, hk3dayBuggy);
     expect(patches.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('state_mutex: 用谓词填的结构化 tokens,不被 message 里碰巧包含的其他 state 误导', async () => {
+    // "hold" 是 message 文案 "holds" 的子串;只按 message.includes 会误删 hold
+    const art: Artifact = { family: 'sequence', nodes: [{ state: ['in', 'hold', 'out'] }] };
+    const violations = makeStateMutex(['in', 'out'])(art);
+    expect(violations[0].tokens).toEqual(['in', 'out']);
+    const patches = await generatePatches(makeReport(violations), art);
+    expect(patches).toHaveLength(1);
+    expect(patches[0].type === 'update_field' && patches[0].value).toEqual(['in', 'hold']);
+  });
+
+  it('no_duplicate_state: 优先用结构化 tokens,message 无引号也能定位重复 token', async () => {
+    const art: Artifact = { family: 'sequence', nodes: [{ state: ['a', 'b'] }, { state: ['a', 'b'] }] };
+    const violations: Violation[] = [{
+      constraint_id: 'no_duplicate_state',
+      severity: 'hard',
+      message: 'custom-domain wording without quoted token',
+      location: { node_index: 0, node_index_end: 1, field: 'state' },
+      tokens: ['b'],
+    }];
+    const patches = await generatePatches(makeReport(violations), art);
+    expect(patches[0].type === 'update_field' && patches[0].value).toEqual(['a']);
   });
 
   it('returns empty patches for zero violations', async () => {
