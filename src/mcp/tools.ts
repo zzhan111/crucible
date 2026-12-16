@@ -63,7 +63,7 @@ const runWorkflowTool: McpTool = {
       artifact_json: { type: 'string', description: 'JSON string of the starting (buggy) artifact' },
       contract_path: { type: 'string', description: 'Path to contract YAML file' },
       known_states: { type: 'array', items: { type: 'string' }, description: 'Known state tokens for Curator novelty detection' },
-      session_token: { type: 'string', description: 'P4.2.5 RBAC: 会话 token(优先,经 IdentityProvider 解析 actor)。未传则用 actor_id/actor_role 回退' },
+      session_token: { type: 'string', description: 'P4.2.5 RBAC: 会话 token(优先,经 IdentityProvider 解析 actor)。传了但无效/过期/无法校验(未配置 CRUCIBLE_DB_PATH)→ 直接拒绝。未传则用 actor_id/actor_role' },
       actor_id: { type: 'string', description: 'P4.2 RBAC: 操作者标识(回退用,无 session_token 时生效)。默认 system' },
       actor_role: { type: 'string', enum: ['admin', 'author', 'approver', 'viewer'], description: 'P4.2 RBAC: 操作者角色(回退用)。默认 admin' },
     },
@@ -73,21 +73,30 @@ const runWorkflowTool: McpTool = {
     const artifact = parseArtifact(String(args.artifact_json));
     const contract = loadContract(String(args.contract_path));
     const baseScorer = compileContract(contract);
-    // P4.2.5: 优先从 session_token 解析 actor(经 IdentityProvider);无 token 或解析失败则回退 actor_id/actor_role
+    // P4.2.5: 优先从 session_token 解析 actor(经 IdentityProvider)。
+    // 调用方显式传了 token 就必须校验通过:token 无效/过期、或没有审计 DB 可校验时直接拒绝,
+    // 绝不降级成 system/admin 或 actor_id/actor_role(否则坏 token 反而拿到 admin,fail-open 提权)。
     let actor: { id: string; role: 'admin' | 'author' | 'approver' | 'viewer' };
-    if (typeof args.session_token === 'string' && args.session_token) {
+    if (args.session_token !== undefined && args.session_token !== null) {
+      if (typeof args.session_token !== 'string' || !args.session_token) {
+        throw new Error('run_workflow: session_token 必须是非空字符串');
+      }
       const { openAuditDB } = await import('../persistence/db.js');
       const { StaticTokenProvider, resolveActorFromToken } = await import('../auth/identity-provider.js');
       const db = openAuditDB();
-      if (db) {
-        const provider = new StaticTokenProvider(db);
-        const resolved = await resolveActorFromToken(db, provider, args.session_token);
-        db.close();
-        actor = resolved ?? { id: 'system', role: 'admin' };
-      } else {
-        // 无审计 DB(未设 CRUCIBLE_DB_PATH)→ token 无法解析,回退
-        actor = { id: typeof args.actor_id === 'string' ? args.actor_id : 'system', role: (args.actor_role as 'admin' | 'author' | 'approver' | 'viewer') ?? 'admin' };
+      if (!db) {
+        throw new Error('run_workflow: 无法校验 session_token(未配置 CRUCIBLE_DB_PATH 审计 DB),已拒绝');
       }
+      let resolved;
+      try {
+        resolved = await resolveActorFromToken(db, new StaticTokenProvider(db), args.session_token);
+      } finally {
+        db.close();
+      }
+      if (!resolved) {
+        throw new Error('run_workflow: session_token 无效或已过期,已拒绝');
+      }
+      actor = resolved;
     } else {
       actor = {
         id: typeof args.actor_id === 'string' ? args.actor_id : 'system',

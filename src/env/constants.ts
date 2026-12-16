@@ -21,6 +21,9 @@ export const ENV_CONST = {
   SSE_HEARTBEAT_MS: 15_000,
   SSE_RECONNECT_HINT_MS: 3_000,
 
+  // EventBus 内存 log 上限(超出丢最旧;长跑不无限增长)
+  EVENT_BUS_MAX_LOG: 1000,
+
   // 持久化
   EVENT_TABLE: 'env_events',
 } as const;

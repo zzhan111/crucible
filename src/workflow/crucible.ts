@@ -80,85 +80,91 @@ export async function runCrucibleWorkflow(input: CrucibleRunInput): Promise<Cruc
   let totalProposals = 0;
   let lastPostPatchScore = 0;
   // P4.1: 审计落库(显式注入优先,否则读 env;未开 → null,行为零变化)
-  const auditDb = input.auditDb !== undefined ? input.auditDb : openAuditDB();
+  // 本函数自己打开的连接由本函数关闭;调用方注入的 input.auditDb 由调用方管理。
+  const ownsAuditDb = input.auditDb === undefined;
+  const auditDb = ownsAuditDb ? openAuditDB() : input.auditDb;
   // P4.2: 操作者(未传 → SYSTEM_ACTOR,向后兼容)
   const actor = input.actor ?? SYSTEM_ACTOR;
 
-  for (let i = 0; i < MAX_ITERATIONS; i++) {
-    console.log(`\n[Workflow] === Iteration ${i + 1}/${MAX_ITERATIONS} ===`);
+  try {
+    for (let i = 0; i < MAX_ITERATIONS; i++) {
+      console.log(`\n[Workflow] === Iteration ${i + 1}/${MAX_ITERATIONS} ===`);
 
-    // §5: 轮间拉取 env 事件并折叠(env 未启用时 consume 是 no-op,但这里 liveEnv 未传则跳过)
-    let consumedEventIds: string[] = [];
-    if (input.liveEnv) {
-      const envResult = input.liveEnv.consume(currentArtifact);
-      currentArtifact = envResult.artifact;
-      consumedEventIds = envResult.appliedEventIds;
-    }
-
-    // 1. Score(pre-patch,用于 Critic 读 violations)
-    // eng-review C3 (P1 §2.9): Critic 只读 deterministic.violations,不需要 judge。
-    // 用 baseScorer(纯确定性)而非 scorerRun(含 LLM judge),省一半 LLM 调用。
-    console.log('[Workflow] Step 1: Scorer (pre-patch, deterministic only)');
-    const prePatchReport = input.baseScorer.score(currentArtifact);
-
-    // 2. Critic(读 pre-patch violations,生成 patch)
-    console.log('[Workflow] Step 2: Critic');
-    const patches = await generatePatches(prePatchReport, currentArtifact);
-
-    // 3. Apply patches → post-patch artifact
-    const postPatchArtifact = patches.length > 0
-      ? applyPatches(currentArtifact, patches)
-      : currentArtifact;
-
-    // 4. Score(post-patch,记录到 iteration)
-    console.log('[Workflow] Step 1b: Scorer (post-patch)');
-    const postPatchReport = await scorerRun(postPatchArtifact, input.baseScorer, input.contract);
-
-    // P4.1 审计轨迹:落库 post-patch 评分(最终判定分,含 judge)。
-    // pre-patch(确定性 only)不落库 — 审计关注判定结果,不是中间诊断。
-    // auditDb 为 null(未设 CRUCIBLE_DB_PATH)时跳过,行为零变化。
-    // P4.2: 传 actor,记"谁触发的评分"。
-    if (auditDb) {
-      persistScoreRun(auditDb, postPatchArtifact, input.contract, postPatchReport, actor);
-    }
-
-    // 记录本轮:artifact 是 pre-patch 的(展示原始输入),score 是 post-patch 的(展示修复效果)
-    allIterations.push({
-      artifact: currentArtifact,
-      score: postPatchReport.final_score,
-      violations: prePatchReport.deterministic.hard_violation_count,
-      patchesApplied: patches.length,
-      consumedEventIds,
-    });
-
-    // 5. Curator(检测 post-patch artifact 新颖度)
-    console.log('[Workflow] Step 3: Curator');
-    const proposals = await detectNovelty(postPatchArtifact, input.knownStates);
-    for (const p of proposals) {
-      writeProposal(p, input.artifactId);
-    }
-    totalProposals += proposals.length;
-
-    // 6. 更新 currentArtifact 为 post-patch(下一轮输入)
-    currentArtifact = postPatchArtifact;
-
-    // 7. 终止条件:post-patch 提升 < minImprovement(比较本轮 post-patch vs 上轮 post-patch)
-    if (i > 0 && allIterations.length >= 2) {
-      const prevPostPatchScore = allIterations[allIterations.length - 2].score;
-      const currPostPatchScore = allIterations[allIterations.length - 1].score;
-      const threshold = input.minImprovement ?? MIN_IMPROVEMENT;
-      if (currPostPatchScore - prevPostPatchScore < threshold) {
-        console.log(`[Workflow] improvement < ${threshold}, stopping`);
-        break;
+      // §5: 轮间拉取 env 事件并折叠(env 未启用时 consume 是 no-op,但这里 liveEnv 未传则跳过)
+      let consumedEventIds: string[] = [];
+      if (input.liveEnv) {
+        const envResult = input.liveEnv.consume(currentArtifact);
+        currentArtifact = envResult.artifact;
+        consumedEventIds = envResult.appliedEventIds;
       }
-    }
-    lastPostPatchScore = postPatchReport.final_score;
-  }
 
-  return {
-    iterations: allIterations,
-    finalArtifact: currentArtifact,
-    finalScore: lastPostPatchScore,
-    proposals: totalProposals,
-  };
+      // 1. Score(pre-patch,用于 Critic 读 violations)
+      // eng-review C3 (P1 §2.9): Critic 只读 deterministic.violations,不需要 judge。
+      // 用 baseScorer(纯确定性)而非 scorerRun(含 LLM judge),省一半 LLM 调用。
+      console.log('[Workflow] Step 1: Scorer (pre-patch, deterministic only)');
+      const prePatchReport = input.baseScorer.score(currentArtifact);
+
+      // 2. Critic(读 pre-patch violations,生成 patch)
+      console.log('[Workflow] Step 2: Critic');
+      const patches = await generatePatches(prePatchReport, currentArtifact);
+
+      // 3. Apply patches → post-patch artifact
+      const postPatchArtifact = patches.length > 0
+        ? applyPatches(currentArtifact, patches)
+        : currentArtifact;
+
+      // 4. Score(post-patch,记录到 iteration)
+      console.log('[Workflow] Step 1b: Scorer (post-patch)');
+      const postPatchReport = await scorerRun(postPatchArtifact, input.baseScorer, input.contract);
+
+      // P4.1 审计轨迹:落库 post-patch 评分(最终判定分,含 judge)。
+      // pre-patch(确定性 only)不落库 — 审计关注判定结果,不是中间诊断。
+      // auditDb 为 null(未设 CRUCIBLE_DB_PATH)时跳过,行为零变化。
+      // P4.2: 传 actor,记"谁触发的评分"。
+      if (auditDb) {
+        persistScoreRun(auditDb, postPatchArtifact, input.contract, postPatchReport, actor);
+      }
+
+      // 记录本轮:artifact 是 pre-patch 的(展示原始输入),score 是 post-patch 的(展示修复效果)
+      allIterations.push({
+        artifact: currentArtifact,
+        score: postPatchReport.final_score,
+        violations: prePatchReport.deterministic.hard_violation_count,
+        patchesApplied: patches.length,
+        consumedEventIds,
+      });
+
+      // 5. Curator(检测 post-patch artifact 新颖度)
+      console.log('[Workflow] Step 3: Curator');
+      const proposals = await detectNovelty(postPatchArtifact, input.knownStates);
+      for (const p of proposals) {
+        writeProposal(p, input.artifactId);
+      }
+      totalProposals += proposals.length;
+
+      // 6. 更新 currentArtifact 为 post-patch(下一轮输入)
+      currentArtifact = postPatchArtifact;
+
+      // 7. 终止条件:post-patch 提升 < minImprovement(比较本轮 post-patch vs 上轮 post-patch)
+      if (i > 0 && allIterations.length >= 2) {
+        const prevPostPatchScore = allIterations[allIterations.length - 2].score;
+        const currPostPatchScore = allIterations[allIterations.length - 1].score;
+        const threshold = input.minImprovement ?? MIN_IMPROVEMENT;
+        if (currPostPatchScore - prevPostPatchScore < threshold) {
+          console.log(`[Workflow] improvement < ${threshold}, stopping`);
+          break;
+        }
+      }
+      lastPostPatchScore = postPatchReport.final_score;
+    }
+
+    return {
+      iterations: allIterations,
+      finalArtifact: currentArtifact,
+      finalScore: lastPostPatchScore,
+      proposals: totalProposals,
+    };
+  } finally {
+    if (ownsAuditDb) auditDb?.close();
+  }
 }

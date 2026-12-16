@@ -22,13 +22,15 @@ import { createLLMEventSource } from './event-source/llm.js';
 import { consumeEvents } from './consumer.js';
 import { validateSemantics } from './semantic-validator.js';
 import { callLLMJson } from '../llm/client.js';
+import { persistEnvEvent, markApplied } from '../persistence/sink.js';
 
 export interface StartLiveEnvOpts {
   scenario: string;
   mode: 'replay' | 'record';
   fixturePath?: string;       // replay 模式:JSONL 路径;record 模式:输出路径
   contract: Contract;          // consumer + L2 校验需要
-  auditDb?: import('../persistence/db.js').DB;  // 可选,落库 env_events
+  /** 可选,落库 env_events:publish 时写一行(applied=0),consume 折叠后回填 applied=1。未传 → 不落库。 */
+  auditDb?: import('../persistence/db.js').DB;
   /** record 模式:注入 callFn(测试用);默认用 callLLMJson */
   callFn?: (prompt: string, opts: { temperature: number; seed: number; systemPrompt: string }) => Promise<Record<string, unknown> | null>;
   /** record 模式:最大事件数(测试用) */
@@ -39,6 +41,9 @@ export async function startLiveEnv(opts: StartLiveEnvOpts): Promise<EnvHandle> {
   const bus = createEventBus();
   const runId = randomUUID();
   const contract = opts.contract;
+  const auditDb = opts.auditDb;
+  // consume 调用序号(从 0 起,= workflow 迭代序号),落库为 env_events.applied_iter
+  let consumeIndex = 0;
 
   let source: EventSource;
   if (opts.mode === 'replay') {
@@ -74,6 +79,7 @@ export async function startLiveEnv(opts: StartLiveEnvOpts): Promise<EnvHandle> {
             // 注:start 时无 artifact,L2 的 subject/locator 校验会失败 —— 改为只校验 constraint_id
             // 实际 L2 在 consume 时用真实 artifact 重做。这里宽松放行(只防 constraint_id 不存在)。
             if (e.kind === 'constraint_update' && !valid.ok) continue;
+            if (auditDb) persistEnvEvent(auditDb, e, runId);
             bus.publish(e);
           }
         } catch (err) {
@@ -99,6 +105,10 @@ export async function startLiveEnv(opts: StartLiveEnvOpts): Promise<EnvHandle> {
     consume(artifact: Artifact): { artifact: Artifact; appliedEventIds: string[] } {
       const events = bus.drain();
       const result = consumeEvents(artifact, events, contract);
+      const iterIndex = consumeIndex++;
+      if (auditDb) {
+        for (const id of result.appliedEventIds) markApplied(auditDb, id, iterIndex);
+      }
       return result;
     },
   };

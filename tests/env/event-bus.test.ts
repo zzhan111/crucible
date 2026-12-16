@@ -95,4 +95,16 @@ describe('EventBus', () => {
     bus.publish(mkEvent('550e8400-e29b-41d4-a716-446655440013', 0));
     expect(received).toBe(true);
   });
+  it('log 超出容量上限时丢最旧事件,未 drain 的较新事件仍可 drain', () => {
+    const bus = createEventBus(3);
+    const id = (n: number) => `550e8400-e29b-41d4-a716-4466554401${String(n).padStart(2, '0')}`;
+    bus.publish(mkEvent(id(0), 0));
+    bus.publish(mkEvent(id(1), 1));
+    expect(bus.drain().map(e => e.id)).toEqual([id(0), id(1)]);
+    for (let n = 2; n < 6; n++) bus.publish(mkEvent(id(n), n));
+    expect(bus.snapshot().map(e => e.id)).toEqual([id(3), id(4), id(5)]);
+    expect(bus.drain().map(e => e.id)).toEqual([id(3), id(4), id(5)]);
+    bus.publish(mkEvent(id(6), 6));
+    expect(bus.drain().map(e => e.id)).toEqual([id(6)]);
+  });
 });

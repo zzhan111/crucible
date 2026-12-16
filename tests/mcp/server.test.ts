@@ -3,6 +3,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MCP_TOOLS, findTool } from '../../src/mcp/tools.js';
 import { handleRequest } from '../../src/mcp/server.js';
+import { openAuditDB } from '../../src/persistence/db.js';
+import { createSession, createUser } from '../../src/auth/identity-provider.js';
+import { rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TRAVEL_CONTRACT = join(__dirname, '..', '..', 'contracts', 'travel-sequence-v1.yaml');
@@ -131,5 +135,53 @@ describe('P2 §2.3 MCP server — 工具调用(降级模式)', () => {
     });
     expect(resp.error).toBeDefined();
     expect(resp.error.code).toBe(-32603);
+  });
+});
+
+describe('run_workflow session_token 鉴权 fail-closed', () => {
+  const tool = findTool('run_workflow')!;
+  const savedPath = process.env.CRUCIBLE_DB_PATH;
+  const dbFile = join(tmpdir(), `crucible-mcp-auth-${process.pid}-${Date.now()}.db`);
+  const args = (token: string) => ({
+    artifact_json: JSON.stringify({ family: 'sequence', nodes: [] }),
+    contract_path: TRAVEL_CONTRACT,
+    session_token: token,
+    actor_id: 'mallory',
+    actor_role: 'admin',
+  });
+
+  beforeEach(() => {
+    process.env.CRUCIBLE_DB_PATH = dbFile;
+    const db = openAuditDB()!;
+    createUser(db, 'vera', 'viewer');
+    createSession(db, 'vera', 'tok-vera');
+    createSession(db, 'vera', 'tok-expired', '2000-01-01 00:00:00');
+    db.close();
+  });
+  afterEach(() => {
+    if (savedPath === undefined) delete process.env.CRUCIBLE_DB_PATH;
+    else process.env.CRUCIBLE_DB_PATH = savedPath;
+    for (const f of [dbFile, `${dbFile}-wal`, `${dbFile}-shm`]) rmSync(f, { force: true });
+  });
+
+  it('未知 token → 拒绝,不降级为 system/admin', async () => {
+    await expect(tool.handler(args('bad-token'))).rejects.toThrow(/无效或已过期/);
+  });
+
+  it('过期 token → 拒绝', async () => {
+    await expect(tool.handler(args('tok-expired'))).rejects.toThrow(/无效或已过期/);
+  });
+
+  it('传了 token 但没有审计 DB 可校验 → 拒绝,不回退到 actor_id/actor_role', async () => {
+    delete process.env.CRUCIBLE_DB_PATH;
+    await expect(tool.handler(args('tok-vera'))).rejects.toThrow(/无法校验/);
+  });
+
+  it('有效 token → 以 token 对应的用户身份运行', async () => {
+    await tool.handler(args('tok-vera'));
+    const db = openAuditDB()!;
+    const actors = db.prepare('SELECT DISTINCT actor_id FROM score_runs').all();
+    db.close();
+    expect(actors).toEqual([{ actor_id: 'vera' }]);
   });
 });

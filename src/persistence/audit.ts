@@ -5,21 +5,21 @@
  * 违规在哪、来源可信度多少"组装成一份可辩驳的审计轨迹。
  *
  * 设计:
- * - 工件视角 = `WHERE artifact_hash = ?`,命中现有 unique index,不 table-scan,无需新索引。
- * - 不加 migration(P4.2 若做全量活动日志时间窗查询再加 created_at 索引)。
+ * - 工件视角 = `WHERE artifact_hash = ? AND tenant_id = ?`,命中 idx_score_runs_tenant_artifact_time。
  * - source_trust 单独抽出来高亮:它是 PRD §6 企业付费核心(出处+分数=可辩护)。
  *
  * spec ref: PRD v1.2 §6 审计轨迹;P3.5 §2.2 persistence schema
  */
 import type { DB } from './db.js';
-import { artifactHash, getContract, listActivityLog } from './repositories.js';
+import { artifactHash, listActivityLog } from './repositories.js';
 import type { ActivityLogEntry, ActivityLogOptions } from './repositories.js';
 import type { RubricScore } from '../rubric/types.js';
 import type { Violation } from '../predicates/types.js';
 
 /** 一行 score_runs 原始记录(未解析 report_json)。 */
 export interface ScoreRunRow {
-  contract_version: number;
+  contract_family: string;
+  contract_version: string;
   det_score: number;
   judge_score: number | null;
   report_json: string;
@@ -29,8 +29,8 @@ export interface ScoreRunRow {
 
 /** 一次评分的审计视图(已从 report_json 解析出维度分/违规/来源可信度)。 */
 export interface AuditRun {
-  contract_version: number;
-  family: string;           // 来自 contracts 表,工件族(sequence/table/...)
+  contract_version: string;
+  family: string;           // score_runs.contract_family,工件族(sequence/table/...)
   scored_at: string;        // score_runs.created_at(SQLite datetime,UTC)
   det_score: number;
   judge_score: number | null;
@@ -44,7 +44,7 @@ export interface AuditRun {
   actor_id: string | null;
 }
 
-/** 工件审计轨迹 = 一工件 × 多次评分(不同契约版本)。 */
+/** 工件审计轨迹 = 一工件 × 多次评分(不同契约族/版本)。 */
 export interface ArtifactAuditTrail {
   artifact_hash: string;
   runs: AuditRun[];
@@ -62,10 +62,10 @@ export function listScoreRunsForArtifact(
 ): ScoreRunRow[] {
   const hash = artifactHash(artifact);
   return db.prepare(
-    `SELECT contract_version, det_score, judge_score, report_json, created_at, actor_id
+    `SELECT contract_family, contract_version, det_score, judge_score, report_json, created_at, actor_id
      FROM score_runs
      WHERE artifact_hash = ? AND tenant_id = ?
-     ORDER BY created_at DESC`
+     ORDER BY created_at DESC, id DESC`
   ).all(hash, tenantId) as ScoreRunRow[];
 }
 
@@ -91,7 +91,6 @@ export function getArtifactAuditTrail(
       judge: { rubric_scores: RubricScore[]; overall_score: number } | null;
       final_score: number;
     };
-    const contract = getContract(db, row.contract_version);
     const detScores = report.deterministic.rubric_scores;
     const judgeScores = report.judge?.rubric_scores ?? [];
     const allRubric = [...detScores, ...judgeScores];
@@ -99,7 +98,7 @@ export function getArtifactAuditTrail(
 
     return {
       contract_version: row.contract_version,
-      family: contract?.family ?? 'unknown',
+      family: row.contract_family,
       scored_at: row.created_at,
       det_score: row.det_score,
       judge_score: row.judge_score,

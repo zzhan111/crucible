@@ -99,7 +99,7 @@ describe('runCrucibleWorkflow', () => {
     expect(trail!.runs.length).toBeGreaterThanOrEqual(1);
     const run = trail!.runs[0];
     // 契约版本规范化:travel-sequence-v1.yaml 无 metadata → version=1
-    expect(run.contract_version).toBe(1);
+    expect(run.contract_version).toBe('1');
     expect(run.family).toBe('sequence');
     expect(run.det_score).toBeGreaterThanOrEqual(0);
     // 降级模式 judge=neutral 0.5,final = det*0.6 + 0.5*0.4

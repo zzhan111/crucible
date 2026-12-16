@@ -60,9 +60,24 @@ export function migrate(db: DB): void {
     const version = idx + 1;
     if (applied.has(version)) return;
     const sql = readFileSync(join(migrationsDir, file), 'utf8');
-    db.exec(sql);
-    db.prepare('INSERT INTO schema_version (version, applied_at) VALUES (?, ?)')
-      .run(version, new Date().toISOString());
+    // 每个 migration 在一个事务里执行(失败整体回滚,不留半迁移 schema)。
+    // 重建表的 migration(如 005)需要临时关闭外键;PRAGMA 在事务内无效,所以在外面切换,
+    // 事务提交前用 foreign_key_check 确认数据仍满足所有外键。
+    const fkWasOn = db.pragma('foreign_keys', { simple: true }) === 1;
+    db.pragma('foreign_keys = OFF');
+    try {
+      db.transaction(() => {
+        db.exec(sql);
+        const violations = db.pragma('foreign_key_check') as unknown[];
+        if (violations.length > 0) {
+          throw new Error(`migration ${file}: 外键检查失败 ${JSON.stringify(violations.slice(0, 5))}`);
+        }
+        db.prepare('INSERT INTO schema_version (version, applied_at) VALUES (?, ?)')
+          .run(version, new Date().toISOString());
+      })();
+    } finally {
+      if (fkWasOn) db.pragma('foreign_keys = ON');
+    }
   });
 }
 

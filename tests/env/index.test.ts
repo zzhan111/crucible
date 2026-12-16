@@ -3,6 +3,8 @@ import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startLiveEnv } from '../../src/env/index.js';
+import { openAndMigrate } from '../../src/persistence/db.js';
+import { listEnvEvents } from '../../src/persistence/repositories.js';
 import type { Artifact } from '../../src/predicates/types.js';
 
 const TMP = join(tmpdir(), `crucible-env-idx-${Date.now()}`);
@@ -66,6 +68,24 @@ describe('startLiveEnv / EnvHandle', () => {
     await handle.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(handle.bus.snapshot()).toHaveLength(1);
+    await handle.stop();
+  });
+  it('auditDb: publish 落库 applied=0,consume 折叠后回填 applied=1 + applied_iter', async () => {
+    const file = join(TMP, 'rec4.jsonl');
+    const applied = { id: '550e8400-e29b-41d4-a716-446655440003', scenario: 'travel-drift', t_offset_ms: 0, emitted_by: 'replay',
+      kind: 'constraint_update' as const, constraint_id: 'time_budget', new_threshold: 500, reason: 'r' };
+    const ignored = { id: '550e8400-e29b-41d4-a716-446655440004', scenario: 'travel-drift', t_offset_ms: 0, emitted_by: 'replay',
+      kind: 'disruption' as const, subject: 'no-such-node', reason: 'r', severity: 'minor', invalidates: [] };
+    writeFileSync(file, JSON.stringify(applied) + '\n' + JSON.stringify(ignored) + '\n');
+    const auditDb = openAndMigrate();
+    const handle = await startLiveEnv({ scenario: 'travel-drift', mode: 'replay', fixturePath: file, contract, auditDb });
+    await handle.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listEnvEvents(auditDb, handle.runId).map(r => [r.id, r.applied])).toEqual([[applied.id, 0], [ignored.id, 0]]);
+    handle.consume(artifact); // 第 0 次 consume = workflow iteration 0
+    const rows = listEnvEvents(auditDb, handle.runId);
+    expect(rows.find(r => r.id === applied.id)).toMatchObject({ applied: 1, applied_iter: 0 });
+    expect(rows.find(r => r.id === ignored.id)).toMatchObject({ applied: 0, applied_iter: null });
     await handle.stop();
   });
 });

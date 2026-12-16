@@ -57,17 +57,24 @@ describe('P4.1 审计轨迹:写接入 + 查询层', () => {
   });
 
   describe('resolveContractVersion', () => {
-    it('有 metadata.version → 返回该 number', () => {
-      expect(resolveContractVersion(makeContract(3))).toBe(3);
+    it('有 metadata.version → 返回规范化文本', () => {
+      expect(resolveContractVersion(makeContract(3))).toBe('3');
     });
-    it('无 metadata → 默认 1(不是 "v1")', () => {
-      expect(resolveContractVersion(makeContract(undefined))).toBe(1);
+    it('无 metadata → 默认 \'1\'(不是 "v1")', () => {
+      expect(resolveContractVersion(makeContract(undefined))).toBe('1');
     });
     it('<1 → 抛错(不静默写脏数据,FK 会爆)', () => {
       expect(() => resolveContractVersion(makeContract(0))).toThrow();
     });
-    it('非整数 → 抛错', () => {
-      expect(() => resolveContractVersion(makeContract(1.5 as unknown as number))).toThrow();
+    it('小数 / 语义版本 / v 前缀可用(intel-table-v1.yaml 是 1.1)', () => {
+      expect(resolveContractVersion(makeContract(1.1))).toBe('1.1');
+      expect(resolveContractVersion(makeContract('1.10' as unknown as number))).toBe('1.10');
+      expect(resolveContractVersion(makeContract('v2.0.0-rc.1' as unknown as number))).toBe('2.0.0-rc.1');
+    });
+    it('非版本格式 → 抛错', () => {
+      for (const bad of [-1, Number.NaN, '0.0', '01', '1.x', 'abc', '']) {
+        expect(() => resolveContractVersion(makeContract(bad as unknown as number))).toThrow();
+      }
     });
   });
 
@@ -82,7 +89,7 @@ describe('P4.1 审计轨迹:写接入 + 查询层', () => {
       persistScoreRun(db, sampleArtifact, makeContract(undefined), sampleScoreReport());
       const rows = listScoreRunsForArtifact(db, sampleArtifact);
       expect(rows).toHaveLength(1);
-      expect(rows[0].contract_version).toBe(1);
+      expect(rows[0].contract_version).toBe('1');
     });
     it('P4.2 append-only:同工件同契约重跑全留(审计可追溯重评分历史)', () => {
       // P3.5 用 INSERT OR REPLACE 只留最新;P4.2 改 append-only — 重评分全留,可追溯。
@@ -99,7 +106,7 @@ describe('P4.1 审计轨迹:写接入 + 查询层', () => {
       persistScoreRun(db, sampleArtifact, makeContract(2), sampleScoreReport(0.9));
       const rows = listScoreRunsForArtifact(db, sampleArtifact);
       expect(rows).toHaveLength(2);
-      expect(rows.map(r => r.contract_version).sort()).toEqual([1, 2]);
+      expect(rows.map(r => r.contract_version).sort()).toEqual(['1', '2']);
     });
   });
 
@@ -110,10 +117,10 @@ describe('P4.1 审计轨迹:写接入 + 查询层', () => {
     it('直接 insertScoreRun(不经 sink)也能查到(hash 语义一致)', () => {
       // FK 要求先有 contracts 行;直接 insertScoreRun 测试 hash 语义与 sink 一致
       insertContract(db, { version: 1, family: 'sequence', yaml_text: 'family: sequence' });
-      insertScoreRun(db, sampleArtifact, 1, sampleScoreReport());
+      insertScoreRun(db, sampleArtifact, { family: 'sequence', version: 1 }, sampleScoreReport());
       const rows = listScoreRunsForArtifact(db, sampleArtifact);
       expect(rows).toHaveLength(1);
-      expect(rows[0].contract_version).toBe(1);
+      expect(rows[0].contract_version).toBe('1');
     });
   });
 
@@ -129,7 +136,7 @@ describe('P4.1 审计轨迹:写接入 + 查询层', () => {
       expect(trail!.runs).toHaveLength(1);
       const run = trail!.runs[0];
       expect(run.family).toBe('sequence');
-      expect(run.contract_version).toBe(1);
+      expect(run.contract_version).toBe('1');
       expect(run.det_score).toBe(0.8);
       expect(run.judge_score).toBe(0.6);
       expect(run.violations).toHaveLength(1);
@@ -193,6 +200,6 @@ describe('P4.1 openAuditDB (env 驱动)', () => {
 /** 辅助:不经 sink 直接查回 ScoreReport(复用 repositories.getScoreRun 语义)。 */
 function getScoreRunBack(db: DB, artifact: unknown, version: number): ScoreReport | undefined {
   const hash = artifactHash(artifact);
-  const row = db.prepare('SELECT report_json FROM score_runs WHERE artifact_hash = ? AND contract_version = ?').get(hash, version) as { report_json: string } | undefined;
+  const row = db.prepare('SELECT report_json FROM score_runs WHERE artifact_hash = ? AND contract_version = ?').get(hash, String(version)) as { report_json: string } | undefined;
   return row ? (JSON.parse(row.report_json) as ScoreReport) : undefined;
 }
