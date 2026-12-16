@@ -58,7 +58,7 @@ NEED_INSTALL=0
 if [[ ! -d node_modules ]]; then
   NEED_INSTALL=1
 else
-  for dep in node_modules/.bin/tsx node_modules/.bin/vitest node_modules/@mastra/core; do
+  for dep in node_modules/.bin/tsx node_modules/.bin/vitest; do
     [[ -e "$dep" ]] || { NEED_INSTALL=1; break; }
   done
 fi

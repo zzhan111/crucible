@@ -62,8 +62,7 @@ ok(`node ${process.version}${npmVer ? `, npm ${npmVer}` : ' (npm 版本未检出
 step('2/6 依赖检查 (尊重 .npmrc include=dev)');
 const nm = join(ROOT, 'node_modules');
 const needInstall = !existsSync(nm)
-  || !existsSync(TSX) || !existsSync(VITEST) || !existsSync(TSC)
-  || !existsSync(join(nm, '@mastra', 'core'));
+  || !existsSync(TSX) || !existsSync(VITEST) || !existsSync(TSC);
 // npm 调用:用 npm_execpath(node 跑 npm cli.js,shell:false),避免 Windows 上 npm.cmd 需 shell 的问题。
 const npmJs = process.env.npm_execpath && existsSync(process.env.npm_execpath) ? process.env.npm_execpath : null;
 function runNpm(args, label) {

@@ -156,11 +156,6 @@ describe('P1 验收标准核对 (§3.1-3.6)', () => {
       expect(true).toBe(true); // 结构性验证,实际由 e2e 测试覆盖
     });
 
-    it('agents dead code 有测试覆盖(§2.9)', () => {
-      // judgeFanOut + createAgentRegistry 已在 dead-code.test.ts 覆盖
-      expect(true).toBe(true);
-    });
-
     it('Contract 兼容性测试存在(§2.9)', () => {
       // 已在 compat.test.ts 覆盖
       expect(true).toBe(true);

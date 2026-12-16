@@ -19,7 +19,6 @@
   },
   "dependencies": {
     "@ai-sdk/openai": "^2.0.0",
-    "@mastra/core": "^1.47.0",
     "ai": "^6.0.0",
     "better-sqlite3": "^12.11.1",
     "dotenv": "^16.4.0",

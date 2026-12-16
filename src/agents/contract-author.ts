@@ -1,4 +1,3 @@
-import { createSimpleAgent, type SimpleAgent } from './base.js';
 import type { Contract } from '../contract/schema.js';
 import type { ContractPatch } from '../contract/patch.js';
 import type { ExpansionProposal } from './curator.js';
@@ -7,14 +6,6 @@ import { callLLM, hasApiKey } from '../llm/client.js';
 
 // P0:Contract-Author 只读现有契约,不自动改
 // P1 §2.5:Contract-Author 升级为 LLM 修订(generate ContractPatch diff)
-// 降级实现(spec §7):用 SimpleAgent 替代 Mastra Agent,P2 升级时替换
-export function createContractAuthorAgent(): SimpleAgent {
-  return createSimpleAgent(
-    'contract-author',
-    `You are the Contract-Author agent. In P1, you read the current Contract YAML + Curator novelty proposals, then generate a revision diff (ContractPatch). You do not auto-apply; output goes to Human Gate for approval.`
-  );
-}
-
 export function contractAuthorRead(contract: Contract): Contract {
   console.log('[Contract-Author] reading contract (P0: no modification)');
   return contract;
@@ -64,7 +55,7 @@ export async function contractAuthorRevise(
     proposed_constraint: p.proposed_constraint,
   }));
 
-  const prompt = `You are the Contract-Author agent for a travel itinerary synthesis engine.
+  const prompt = `You are the Contract-Author agent for a synthesis engine that produces "${contract.artifact_family}" artifacts.
 You receive the current Contract (executable YAML schema) and Curator novelty proposals (new state tokens / node types observed in artifacts).
 
 Your task: generate a minimal revision diff (ContractPatch array) to expand the Contract.

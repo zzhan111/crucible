@@ -96,28 +96,15 @@ final_score = deterministic_score * 0.6 + judge_overall * 0.4
 | Critic | `src/agents/critic.ts` | 违规→确定性 patch |
 | Curator v2 | `src/curator/novelty_v2.ts` | 新颖度检测(schema + distribution + set-diff) |
 | Workflow | `src/workflow/crucible.ts` | 3 轮迭代回路 |
-| **Mastra 适配层** | `src/agents/mastra-adapter.ts` | SimpleAgent → Mastra Agent facade(P3.5 §2.1.1) |
 | **SQLite 持久化** | `src/persistence/` | contracts/score_runs/ab_results/proposals(P3.5 §2.2) |
 | **扩容黄金集** | `src/fixtures/golden-set-expanded.ts` | ≥ 20 工件 + 覆盖率矩阵(P3.5 §2.4) |
 | Fixtures | `src/fixtures/` | hk-3day-golden + buggy + intel-table |
-
-## Mastra 适配层(P3.5 §2.1.1)
-
-P0 降级为 SimpleAgent(Mastra 0.1.x peer dep 缺失)。P3.5 调研发现 `@mastra/core` v1.47.0
-peer dep 仅 zod,`Agent` 从 `@mastra/core/agent` 导出。采用**适配层路径**:
-
-- `createMastraAgent(name, instructions)` 返回结构兼容 `SimpleAgent` 的 facade
-- 默认(`CRUCIBLE_USE_MASTRA` 未设): 等同 SimpleAgent,P3 行为零变化
-- `CRUCIBLE_USE_MASTRA=1`: facade 挂载 `getMastraAgent(model)`,获得真实 Mastra Agent
-  (orchestration/memory/streaming)
-- 决议见 `docs/decisions/mastra-p3-evaluation.md` (v2)
 
 ## 降级方案
 
 | 场景 | 降级 |
 |---|---|
 | 无 OPENAI_API_KEY | judge 返回 neutral 0.5,workflow 仍跑通 |
-| Mastra 未启用 | 用 SimpleAgent(纯 TS),`CRUCIBLE_USE_MASTRA=1` 启用适配层 |
 | git commit 失败 | proposal 文件仍写 |
 | LLM 返回非数字 | parseJudgeScore 返回 0.5 |
 | better-sqlite3 不可用 | 持久化层降级到 :memory:(测试默认) |
