@@ -4,7 +4,7 @@ import type { Artifact } from '../predicates/types.js';
 import type { RubricScore } from '../rubric/types.js';
 import type { ScoreReport, AsyncScorer } from './types.js';
 import { fanoutJudges } from '../rubric/fanout.js';
-import { getScorerCache, scorerCacheKey } from '../cache/scorer-cache.js';
+import { getScorerCache, scorerCacheKey, contractFingerprint } from '../cache/scorer-cache.js';
 
 const JUDGE_WEIGHT_IN_FINAL = 0.4;
 
@@ -14,7 +14,7 @@ const JUDGE_WEIGHT_IN_FINAL = 0.4;
  * final_score = deterministic_score * 0.6 + judge_overall * 0.4
  *
  * P3 §2.2: 集成 Scorer 缓存。同工件+同契约版本第二次打分命中缓存(不重算)。
- * 缓存 key = hash(artifact + contract_version),TTL 10 分钟。
+ * 缓存 key = hash(artifact + contract_version + contractFingerprint(contract)),TTL 10 分钟。
  *
  * 注(eng-review A3):judge fan-out 逻辑委托给共享函数 fanoutJudges。
  */
@@ -24,12 +24,14 @@ export function createJudgeAugmentedScorer(
 ): AsyncScorer {
   const judgeDims = contract.rubric.filter(r => r.mode === 'judge' || r.mode === 'proxy+judge');
   const contractVersion = (contract as Contract & { metadata?: { version?: number } }).metadata?.version ?? 'v1';
+  // 缓存 key 含契约内容指纹,不只版本号:不同 v1 契约 / 改了没升版本的契约不会串用旧评分
+  const contractKey = `${contractVersion}:${contractFingerprint(contract)}`;
 
   return {
     async score(artifact: Artifact): Promise<ScoreReport> {
       // P3 §2.2: 查缓存
       const cache = getScorerCache();
-      const key = scorerCacheKey(artifact, contractVersion);
+      const key = scorerCacheKey(artifact, contractKey);
       const cached = cache.get(key);
       if (cached) {
         return cached;

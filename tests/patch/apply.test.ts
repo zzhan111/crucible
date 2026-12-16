@@ -73,6 +73,23 @@ describe('applyPatches', () => {
     expect(result.nodes[2].action).toBe('b-renamed');
   });
 
+  it('resolves every index in a mixed round against the original artifact (delete does not shift later patches)', () => {
+    const artifact: Artifact = {
+      family: 'sequence',
+      nodes: [{ action: 'a' }, { action: 'b' }, { action: 'c' }, { action: 'd' }, { action: 'e' }],
+    };
+    const patches: ArtifactPatch[] = [
+      { type: 'delete', index: 0, reason: 'drop a' },
+      { type: 'delete', index: 2, reason: 'drop c' },
+      { type: 'update_field', index: 3, field: 'action', value: 'd2', reason: 'rename d' },
+      { type: 'replace', index: 4, node: { action: 'E' }, reason: 'rewrite e' },
+      { type: 'insert', after_index: 2, node: { action: 'x' }, reason: 'after c' },
+    ];
+    const result = applyPatches(artifact, patches);
+    expect(result.nodes.map(n => n.action)).toEqual(['b', 'x', 'd2', 'E']);
+    expect(artifact.nodes.map(n => n.action)).toEqual(['a', 'b', 'c', 'd', 'e']);
+  });
+
   it('returns artifact unchanged for empty patches', () => {
     const artifact: Artifact = { family: 'sequence', nodes: [{ action: 'a' }] };
     expect(applyPatches(artifact, [])).toEqual(artifact);

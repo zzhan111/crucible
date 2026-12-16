@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadContract } from '../../src/contract/validate.js';
 import { compileContract } from '../../src/contract/compiler.js';
-import { runInSandbox, detectSandboxBackend } from '../../src/contract/sandbox.js';
+import { runInSandbox, detectSandboxBackend, SANDBOX_ERROR_CONSTRAINT_ID } from '../../src/contract/sandbox.js';
 import { collectArtifact } from '../../src/collection/collector.js';
 import { MCP_TOOLS, findTool } from '../../src/mcp/tools.js';
 import { handleRequest } from '../../src/mcp/server.js';
@@ -39,13 +39,13 @@ describe('P2 验收标准核对 (§3.1-3.4)', () => {
     it('恶意代码(require fs)被拦截', () => {
       const impl = `function check(a) { require('fs'); return []; }`;
       const result = runInSandbox(impl, { family: 'sequence', nodes: [] } as any);
-      expect(result).toEqual([]);
+      expect(result.map(v => [v.constraint_id, v.severity])).toEqual([[SANDBOX_ERROR_CONSTRAINT_ID, 'hard']]);
     });
 
     it('恶意代码(while-true)超时被拦截', () => {
       const impl = `function check(a) { while(true){} return []; }`;
       const result = runInSandbox(impl, { family: 'sequence', nodes: [] } as any);
-      expect(result).toEqual([]);
+      expect(result.map(v => [v.constraint_id, v.severity])).toEqual([[SANDBOX_ERROR_CONSTRAINT_ID, 'hard']]);
     });
   });
 

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { loadContract } from '../../src/contract/validate.js';
 import { compileContract } from '../../src/contract/compiler.js';
 import { createJudgeAugmentedScorer } from '../../src/scorer/augmented.js';
+import { getScorerCache } from '../../src/cache/scorer-cache.js';
 import { hk3dayBuggy } from '../../src/fixtures/hk-3day-buggy.js';
 import { hk3dayGolden } from '../../src/fixtures/hk-3day-golden.js';
 
@@ -38,6 +39,23 @@ describe('JudgeAugmentedScorer', () => {
     const report = await scorer.score(hk3dayGolden);
     const expected = report.deterministic.deterministic_score * 0.6 + report.judge!.overall_score * 0.4;
     expect(report.final_score).toBeCloseTo(expected, 4);
+  });
+
+  it('cache does not leak scores between same-version contracts with different content', async () => {
+    getScorerCache().clear();
+    const contract = loadContract(CONTRACT_PATH);
+    const strict = createJudgeAugmentedScorer(compileContract(contract), contract);
+    const strictReport = await strict.score(hk3dayBuggy);
+    expect(strictReport.deterministic.hard_violation_count).toBeGreaterThan(0);
+
+    // 同为 v1、未升版本,只去掉硬约束
+    const relaxedContract = { ...contract, hard_constraints: [] };
+    const relaxed = createJudgeAugmentedScorer(compileContract(relaxedContract), relaxedContract);
+    const relaxedReport = await relaxed.score(hk3dayBuggy);
+    expect(relaxedReport.deterministic.hard_violation_count).toBe(0);
+
+    // 同契约内容第二次打分仍命中缓存(同一对象)
+    expect(await strict.score(hk3dayBuggy)).toBe(strictReport);
   });
 
   it('buggy scores lower than golden (deterministic violations dominate)', async () => {

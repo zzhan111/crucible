@@ -32,6 +32,29 @@ export function hasApiKey(): boolean {
   return !!process.env.OPENAI_API_KEY;
 }
 
+const DEFAULT_LLM_TIMEOUT_MS = 60_000;
+
+/**
+ * 单次 LLM 调用超时(ms)。默认 60s,可用 OPENAI_TIMEOUT_MS 覆盖。
+ * judge 在 Promise.all 里并行跑,一个挂起的请求不能拖死整轮评分。
+ */
+export function llmTimeoutMs(): number {
+  const fromEnv = Number(process.env.OPENAI_TIMEOUT_MS);
+  return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : DEFAULT_LLM_TIMEOUT_MS;
+}
+
+// 复用 provider 实例;key / baseURL 变化(测试或热更新 env)时才重建
+let cachedOpenAI: { apiKey: string | undefined; baseURL: string; provider: ReturnType<typeof createOpenAI> } | undefined;
+
+function getOpenAI(): ReturnType<typeof createOpenAI> {
+  const apiKey = process.env.OPENAI_API_KEY;
+  const baseURL = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
+  if (!cachedOpenAI || cachedOpenAI.apiKey !== apiKey || cachedOpenAI.baseURL !== baseURL) {
+    cachedOpenAI = { apiKey, baseURL, provider: createOpenAI({ apiKey, baseURL }) };
+  }
+  return cachedOpenAI.provider;
+}
+
 /**
  * callLLM: 封装 Vercel AI SDK + OpenAI 兼容 provider。
  * 支持任意 OpenAI 格式 endpoint(OpenAI 官方 / Azure / vLLM / 火山方舟等)。
@@ -47,10 +70,7 @@ export async function callLLM(prompt: string, tier: ModelTier = 'fast'): Promise
     return null;
   }
   try {
-    const openai = createOpenAI({
-      apiKey: process.env.OPENAI_API_KEY,
-      baseURL: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
-    });
+    const openai = getOpenAI();
     const model = resolveModel(tier);
     // 用 .chat() 而非默认的 .responses()(新版 API),
     // 第三方兼容服务只支持 /chat/completions,用 .responses() 会 404。
@@ -59,6 +79,7 @@ export async function callLLM(prompt: string, tier: ModelTier = 'fast'): Promise
     const result = await generateText({
       model: openai.chat(model),
       prompt,
+      abortSignal: AbortSignal.timeout(llmTimeoutMs()),
     });
     return result.text;
   } catch (err) {
@@ -95,7 +116,7 @@ export function parseLLMJson(text: string): Record<string, unknown> | null {
 }
 
 /**
- * 结构化 JSON 输出变体。复用 createOpenAI 模式,但:
+ * 结构化 JSON 输出变体。复用同一 provider 实例与超时,但:
  * - 传 temperature/seed(录制期需要,不影响 judge 的 callLLM)
  * - 解析返回文本为 JSON(parseLLMJson),失败返回 null
  * - 无 API key / 出错 → null(同 callLLM 降级模式)
@@ -114,10 +135,7 @@ export async function callLLMJson(
     return null;
   }
   try {
-    const openai = createOpenAI({
-      apiKey: process.env.OPENAI_API_KEY,
-      baseURL: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
-    });
+    const openai = getOpenAI();
     const model = resolveModel(tier);
     const result = await generateText({
       model: openai.chat(model),
@@ -125,6 +143,7 @@ export async function callLLMJson(
       prompt,
       ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
       ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
+      abortSignal: AbortSignal.timeout(llmTimeoutMs()),
     });
     return parseLLMJson(result.text);
   } catch (err) {

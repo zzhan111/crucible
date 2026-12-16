@@ -1,53 +1,54 @@
-import type { Artifact } from '../predicates/types.js';
+import type { Artifact, ArtifactNode } from '../predicates/types.js';
 import type { ArtifactPatch } from './types.js';
 
 /**
- * applyPatches: 按顺序应用 patches 到 artifact,返回新 artifact(不改原对象)。
+ * applyPatches: 应用一轮 patches 到 artifact,返回新 artifact(不改原对象)。
  *
- * P1 修复(eng-review A2): insert 会改变数组长度,若 insert 先于其他 patch 执行,
- * 后续 patch 的 index 会指向错误节点(Critic 基于原 artifact 生成所有 patch 索引)。
- * 策略: 先执行非 insert(replace/delete/update_field),再执行 insert。
- * 这样所有 patch 的 index 都对应原 artifact,不会错位。
+ * Critic 基于原 artifact 生成同一轮所有 patch,所以每个 index / after_index 都指向原数组。
+ * 任何改变数组长度的操作(delete / insert)若立即生效,都会让同轮后续 patch 的索引错位。
+ * 策略:
+ * 1. 先按顺序执行不改长度的 replace / update_field(索引稳定)。
+ * 2. 再一次性重建数组:跳过被 delete 的原索引,并把 insert 放到其 after_index 原节点之后
+ *    (after_index < 0 插到开头,超出末尾的追加到结尾;同一 after_index 的多个 insert 保持 patch 顺序)。
  */
 export function applyPatches(artifact: Artifact, patches: ArtifactPatch[]): Artifact {
-  // 分离 insert 和非 insert(TS 友好:用类型谓词收窄)
-  type InsertPatch = Extract<ArtifactPatch, { type: 'insert' }>;
-  type NonInsertPatch = Exclude<ArtifactPatch, { type: 'insert' }>;
-  const isInsert = (p: ArtifactPatch): p is InsertPatch => p.type === 'insert';
-  const inserts: InsertPatch[] = [];
-  const others: NonInsertPatch[] = [];
-  for (const p of patches) {
-    if (isInsert(p)) inserts.push(p);
-    else others.push(p);
-  }
+  const nodes = [...artifact.nodes];
+  const n = nodes.length;
+  const deleted = new Set<number>();
+  // key: 规范化后的 after_index(-1..n-1)
+  const insertsAfter = new Map<number, ArtifactNode[]>();
 
-  let nodes = [...artifact.nodes];
-
-  // 第一步: 执行非 insert 操作(不改变数组长度,索引稳定)
-  for (const patch of others) {
+  for (const patch of patches) {
     switch (patch.type) {
-      case 'replace': {
-        nodes = nodes.map((n, i) => (i === patch.index ? patch.node : n));
+      case 'replace':
+        if (patch.index >= 0 && patch.index < n) nodes[patch.index] = patch.node;
         break;
-      }
-      case 'delete': {
-        nodes = nodes.filter((_, i) => i !== patch.index);
+      case 'update_field':
+        if (patch.index >= 0 && patch.index < n) {
+          nodes[patch.index] = { ...nodes[patch.index], [patch.field]: patch.value };
+        }
         break;
-      }
-      case 'update_field': {
-        nodes = nodes.map((n, i) => (i === patch.index ? { ...n, [patch.field]: patch.value } : n));
+      case 'delete':
+        deleted.add(patch.index);
+        break;
+      case 'insert': {
+        const key = Math.min(Math.max(patch.after_index, -1), n - 1);
+        const list = insertsAfter.get(key);
+        if (list) list.push(patch.node);
+        else insertsAfter.set(key, [patch.node]);
         break;
       }
     }
   }
 
-  // 第二步: 按 after_index 降序执行 insert(降序避免同一轮 insert 之间的索引干扰)
-  // 降序确保每次插入都在正确位置:因为插入后面的位置不会影响前面的 after_index
-  const sortedInserts = [...inserts].sort((a, b) => b.after_index - a.after_index);
-  for (const patch of sortedInserts) {
-    const idx = patch.after_index;
-    nodes = [...nodes.slice(0, idx + 1), patch.node, ...nodes.slice(idx + 1)];
+  if (deleted.size === 0 && insertsAfter.size === 0) return { ...artifact, nodes };
+
+  const result: ArtifactNode[] = [...(insertsAfter.get(-1) ?? [])];
+  for (let i = 0; i < n; i++) {
+    if (!deleted.has(i)) result.push(nodes[i]);
+    const inserted = insertsAfter.get(i);
+    if (inserted) result.push(...inserted);
   }
 
-  return { ...artifact, nodes };
+  return { ...artifact, nodes: result };
 }

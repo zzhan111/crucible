@@ -1,5 +1,10 @@
-import { describe, it, expect } from 'vitest';
-import { runInSandbox, makeSandboxedPredicate, detectSandboxBackend } from '../../src/contract/sandbox.js';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import {
+  runInSandbox,
+  makeSandboxedPredicate,
+  detectSandboxBackend,
+  SANDBOX_ERROR_CONSTRAINT_ID,
+} from '../../src/contract/sandbox.js';
 import type { Artifact } from '../../src/predicates/types.js';
 
 const sampleArtifact: Artifact = {
@@ -10,7 +15,18 @@ const sampleArtifact: Artifact = {
   ],
 };
 
+function expectSandboxFailure(result: ReturnType<typeof runInSandbox>, reason: RegExp) {
+  expect(result).toHaveLength(1);
+  expect(result[0].constraint_id).toBe(SANDBOX_ERROR_CONSTRAINT_ID);
+  expect(result[0].severity).toBe('hard');
+  expect(result[0].message).toMatch(reason);
+}
+
 describe('P2 §2.1 code_predicate 沙箱', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
   it('detectSandboxBackend 返回可用后端', () => {
     const backend = detectSandboxBackend();
     expect(backend).toMatch(/isolated-vm|vm/);
@@ -65,7 +81,7 @@ describe('P2 §2.1 code_predicate 沙箱', () => {
     expect(result).toEqual([]);
   });
 
-  it('恶意代码: require fs 被拦截(返回空数组)', () => {
+  it('恶意代码: require fs 被拦截(返回沙箱失败硬违规,不伪装通过)', () => {
     const impl = `
       function check(artifact) {
         const fs = require('fs');
@@ -74,8 +90,8 @@ describe('P2 §2.1 code_predicate 沙箱', () => {
       }
     `;
     const result = runInSandbox(impl, sampleArtifact);
-    // require 不可用 → 抛错 → 沙箱捕获 → 返回空
-    expect(result).toEqual([]);
+    // require 不可用 → 抛错 → 沙箱捕获 → 一条硬违规
+    expectSandboxFailure(result, /require is not defined/);
   });
 
   it('恶意代码: while(true) 超时被拦截', () => {
@@ -86,8 +102,8 @@ describe('P2 §2.1 code_predicate 沙箱', () => {
       }
     `;
     const result = runInSandbox(impl, sampleArtifact);
-    // 超时 → 抛错 → 沙箱捕获 → 返回空
-    expect(result).toEqual([]);
+    // 超时 → 抛错 → 沙箱捕获 → 一条硬违规
+    expectSandboxFailure(result, /timed out/i);
   });
 
   it('makeSandboxedPredicate 返回可调用的 Predicate', () => {
@@ -107,15 +123,31 @@ describe('P2 §2.1 code_predicate 沙箱', () => {
     expect(result[0].constraint_id).toBe('sandboxed');
   });
 
-  it('语法错误的 impl → 返回空数组(不 crash)', () => {
+  it('语法错误的 impl → 硬违规(不 crash,不伪装通过)', () => {
     const impl = `function check( { syntax error`;
     const result = runInSandbox(impl, sampleArtifact);
-    expect(result).toEqual([]);
+    expectSandboxFailure(result, /./);
   });
 
-  it('返回非数组 → 返回空数组', () => {
+  it('返回非数组 → 硬违规', () => {
     const impl = `function check(artifact) { return "not an array"; }`;
     const result = runInSandbox(impl, sampleArtifact);
-    expect(result).toEqual([]);
+    expectSandboxFailure(result, /must return an array/);
+  });
+
+  it('预编译的 predicate 可对不同工件重复调用,调用间不共享全局状态', () => {
+    const impl = `
+      var calls = (typeof calls === 'number' ? calls : 0) + 1;
+      function check(artifact) {
+        return artifact.nodes.map((_, i) => ({
+          constraint_id: 'count_' + calls, severity: 'hard', message: 'n' + i, location: { node_index: i }
+        }));
+      }
+    `;
+    const predicate = makeSandboxedPredicate(impl);
+    const one = predicate({ family: 'sequence', nodes: [{}] });
+    const three = predicate({ family: 'sequence', nodes: [{}, {}, {}] });
+    expect(one.map(v => v.constraint_id)).toEqual(['count_1']);
+    expect(three.map(v => v.constraint_id)).toEqual(['count_1', 'count_1', 'count_1']);
   });
 });

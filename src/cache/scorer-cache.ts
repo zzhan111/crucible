@@ -5,8 +5,8 @@ import type { ScoreReport } from '../scorer/types.js';
  * Scorer 缓存(P3 §2.2): LRU 缓存 ScoreReport。
  *
  * key = hash(JSON.stringify(artifact) + contract_version)
- * 同工件 + 同契约版本 → 命中缓存(不重算)。
- * 契约版本变化(ContractPatch 应用)→ key 不同 → 重新计算。
+ * augmented scorer 传入的 contract_version = 版本号 + contractFingerprint(契约内容),
+ * 所以同工件 + 同契约内容 → 命中缓存;契约内容任一变化(含未升版本号)→ 重新计算。
  */
 
 interface CacheEntry<V> {
@@ -67,6 +67,29 @@ export function scorerCacheKey(artifact: unknown, contractVersion: number | stri
   const artifactJson = JSON.stringify(artifact);
   const input = `${contractVersion}:${artifactJson}`;
   return createHash('sha256').update(input).digest('hex').slice(0, 16);
+}
+
+/** 键排序后的 JSON,让同内容契约不受对象键顺序影响 */
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.keys(value as Record<string, unknown>)
+      .sort()
+      .filter(k => (value as Record<string, unknown>)[k] !== undefined)
+      .map(k => `${JSON.stringify(k)}:${stableStringify((value as Record<string, unknown>)[k])}`);
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/**
+ * 契约内容指纹: artifact_family + 整份契约定义的 hash。
+ * 作为 scorerCacheKey 的 contractVersion 部分,避免不同 v1 契约、或改了内容没升版本的契约
+ * 命中彼此的缓存评分。
+ */
+export function contractFingerprint(contract: { artifact_family: string }): string {
+  const hash = createHash('sha256').update(stableStringify(contract)).digest('hex').slice(0, 16);
+  return `${contract.artifact_family}:${hash}`;
 }
 
 /** 全局 Scorer 缓存实例(单例,进程内共享) */

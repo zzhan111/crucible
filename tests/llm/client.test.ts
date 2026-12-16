@@ -129,3 +129,29 @@ describe('callLLM tier 路由', () => {
     expect(resolveModel('fast')).toBe('deepseek-v3');
   });
 });
+
+describe('callLLM 超时', () => {
+  it('judge 请求挂起时按 OPENAI_TIMEOUT_MS 中止并返回 null', async () => {
+    const { createServer } = await import('node:http');
+    const server = createServer(() => { /* 永不响应 */ });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as { port: number };
+    const saved = { ...process.env };
+    process.env.OPENAI_API_KEY = 'test-key';
+    process.env.OPENAI_BASE_URL = `http://127.0.0.1:${port}/v1`;
+    process.env.OPENAI_TIMEOUT_MS = '200';
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const started = Date.now();
+      const result = await callLLM('hang');
+      expect(result).toBeNull();
+      expect(Date.now() - started).toBeLessThan(3000);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/\[LLM\] call failed/));
+    } finally {
+      warnSpy.mockRestore();
+      process.env = saved;
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+});
